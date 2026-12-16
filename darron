@@ -1,0 +1,646 @@
+--============================================================
+--  darron.hub
+--  LocalScript → StarterPlayerScripts
+--============================================================
+
+local Players             = game:GetService("Players")
+local UserInputService    = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local RunService          = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
+
+--================= 可调参数 =================
+local CPS = 12
+local HIGHLIGHT_FILL_TRANSPARENCY    = 1
+local HIGHLIGHT_OUTLINE_TRANSPARENCY = 0
+local RAINBOW_STEP = 0.02
+local RAINBOW_WAIT = 0.03
+local CLICK_POINT_SIZE = 48
+local NOCLIP_REFRESH   = 0.1
+local SPEED_REFRESH    = 0.1
+local JUMP_REFRESH     = 0.1
+local CLICK_OFFSET_X = 0
+local CLICK_OFFSET_Y = 0
+
+local SPEED_MIN     = 1
+local SPEED_MAX     = 1000
+local SPEED_DEFAULT = 16
+
+local JUMP_MIN     = 1
+local JUMP_MAX     = 200
+local JUMP_DEFAULT = 50
+local JUMP_SCROLL_STEP = 5
+
+-- 自瞄
+local AIMBOT_FOV              = 500
+local AIMBOT_SMOOTH           = 1
+local AIMBOT_REQUIRE_VISIBLE  = false
+local AIMBOT_LOCK_MODE        = true
+local CAMERA_OFFSET           = Vector3.new(0, 1, 0)
+
+local FLOAT_BTN_SIZE = 90
+
+local LAYOUT_W      = 600
+local LAYOUT_H      = 320
+local COL_GAP       = 12
+local COL_PAD       = 12
+local COL_W         = 282
+local COL_LEFT_X    = COL_PAD
+local COL_RIGHT_X   = COL_PAD + COL_W + COL_GAP
+
+-- 行高（紧凑）
+local ROW_H         = 36
+local SLIDER_H      = 44
+local ROW_SPACING   = 4
+local HEADER_Y      = 42
+local HEADER_H      = 20
+local ROW_START_Y   = 64
+
+--================= 背景图配置 =================
+local BG_MODE               = "asset"
+local BG_ASSET_ID           = "rbxthumb://type=Asset&id=104866622986275&w=420&h=420"
+local BG_LOCAL_PATH         = "bg.png"
+local BG_IMAGE_TRANSPARENCY = 0.25
+local BG_PANEL_TRANSPARENCY = 0.25
+--============================================
+
+--================= 状态 =================
+local autoClickEnabled = false
+local autoClickThread  = nil
+local highlightEnabled = false
+local highlights       = {}
+local noclipEnabled    = false
+local noclipThread     = nil
+local originalCollide  = setmetatable({}, {__mode = "k"})
+local speedEnabled     = false
+local speedThread      = nil
+local currentSpeed     = SPEED_DEFAULT
+local jumpEnabled      = false
+local jumpThread       = nil
+local currentJumpPower = JUMP_DEFAULT
+local aimbotEnabled    = false
+local aimbotFloatBtn   = nil
+local aimbotToggleRef  = nil
+local fovCircle        = nil
+local aimbotLockedTarget = nil
+local lockedTargetLabel  = nil
+local savedCameraType    = nil
+local lastDebugTarget    = nil
+--========================================
+
+--================= 背景图解析 =================
+local function tryLoadLocal(path)
+	if type(getcustomasset) == "function" then
+		local ok, res = pcall(getcustomasset, path)
+		if ok and res then return res end
+	end
+	if type(getsynasset) == "function" then
+		local ok, res = pcall(getsynasset, path)
+		if ok and res then return res end
+	end
+	return nil
+end
+
+local BG_IMAGE = nil
+if BG_MODE == "asset" then
+	BG_IMAGE = BG_ASSET_ID
+elseif BG_MODE == "local" then
+	BG_IMAGE = tryLoadLocal(BG_LOCAL_PATH)
+end
+
+local panelTransparency = BG_IMAGE and BG_PANEL_TRANSPARENCY or 0
+
+--================= GUI =================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name           = "darron.hub"
+screenGui.ResetOnSpawn   = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent         = PlayerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name             = "Main"
+mainFrame.Size             = UDim2.new(0, LAYOUT_W, 0, LAYOUT_H)
+mainFrame.Position         = UDim2.new(0.5, -LAYOUT_W / 2, 0.5, -LAYOUT_H / 2)
+mainFrame.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+mainFrame.BorderSizePixel  = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Parent           = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 10)
+mainCorner.Parent = mainFrame
+
+if BG_IMAGE then
+	local bgImage = Instance.new("ImageLabel")
+	bgImage.Name                   = "BackgroundImage"
+	bgImage.Size                   = UDim2.fromScale(1, 1)
+	bgImage.Position               = UDim2.fromScale(0, 0)
+	bgImage.BackgroundTransparency = 1
+	bgImage.Image                  = BG_IMAGE
+	bgImage.ImageTransparency      = BG_IMAGE_TRANSPARENCY
+	bgImage.ScaleType              = Enum.ScaleType.Crop
+	bgImage.ZIndex                 = 1
+	bgImage.Parent                 = mainFrame
+end
+
+local titleBar = Instance.new("Frame")
+titleBar.Name                   = "TitleBar"
+titleBar.Size                   = UDim2.new(1, 0, 0, 38)
+titleBar.BackgroundColor3       = Color3.fromRGB(36, 36, 46)
+titleBar.BackgroundTransparency = panelTransparency
+titleBar.BorderSizePixel        = 0
+titleBar.Parent                 = mainFrame
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size                   = UDim2.new(1, -40, 1, 0)
+titleLabel.Position               = UDim2.new(0, 14, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text                   = "darron.hub"
+titleLabel.TextColor3             = Color3.fromRGB(235, 235, 245)
+titleLabel.TextStrokeColor3       = Color3.fromRGB(0, 0, 0)
+titleLabel.TextStrokeTransparency = 0.4
+titleLabel.TextXAlignment         = Enum.TextXAlignment.Left
+titleLabel.Font                   = Enum.Font.GothamBold
+titleLabel.TextSize               = 17
+titleLabel.Parent                 = titleBar
+
+-- 分隔线
+local divider = Instance.new("Frame")
+divider.Name             = "Divider"
+divider.Size             = UDim2.new(0, 1, 0, LAYOUT_H - HEADER_Y - 4)
+divider.Position         = UDim2.new(0, COL_LEFT_X + COL_W + COL_GAP / 2, 0, HEADER_Y)
+divider.BackgroundColor3 = Color3.fromRGB(48, 48, 60)
+divider.BackgroundTransparency = 0.5
+divider.BorderSizePixel  = 0
+divider.ZIndex           = 2
+divider.Parent           = mainFrame
+
+--================= 最小化按钮 =================
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Name                   = "MinimizeBtn"
+minimizeBtn.Size                   = UDim2.new(0, 34, 0, 34)
+minimizeBtn.Position               = UDim2.new(0, 12, 0, 48)
+minimizeBtn.BackgroundColor3       = Color3.fromRGB(36, 36, 46)
+minimizeBtn.BackgroundTransparency = panelTransparency
+minimizeBtn.BorderSizePixel        = 0
+minimizeBtn.Text                   = "−"
+minimizeBtn.TextColor3             = Color3.fromRGB(235, 235, 245)
+minimizeBtn.TextStrokeColor3       = Color3.fromRGB(0, 0, 0)
+minimizeBtn.TextStrokeTransparency = 0.4
+minimizeBtn.Font                   = Enum.Font.GothamBold
+minimizeBtn.TextSize               = 22
+minimizeBtn.AutoButtonColor        = false
+minimizeBtn.ZIndex                 = 200
+minimizeBtn.Parent                 = screenGui
+
+local minBtnCorner = Instance.new("UICorner")
+minBtnCorner.CornerRadius = UDim.new(0, 6)
+minBtnCorner.Parent = minimizeBtn
+
+local minBtnStroke = Instance.new("UIStroke")
+minBtnStroke.Color        = Color3.fromRGB(80, 80, 100)
+minBtnStroke.Thickness    = 1
+minBtnStroke.Transparency = 0.3
+minBtnStroke.Parent       = minimizeBtn
+
+minimizeBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = not mainFrame.Visible
+	minimizeBtn.Text = mainFrame.Visible and "−" or "+"
+end)
+
+--================= 锁定目标 HUD =================
+lockedTargetLabel = Instance.new("TextLabel")
+lockedTargetLabel.Name                   = "LockedTargetLabel"
+lockedTargetLabel.AnchorPoint            = Vector2.new(0.5, 0)
+lockedTargetLabel.Size                   = UDim2.new(0, 280, 0, 30)
+lockedTargetLabel.Position               = UDim2.new(0.5, 0, 0, 40)
+lockedTargetLabel.BackgroundColor3       = Color3.fromRGB(36, 36, 46)
+lockedTargetLabel.BackgroundTransparency = 0.25
+lockedTargetLabel.BorderSizePixel        = 0
+lockedTargetLabel.Text                   = ""
+lockedTargetLabel.TextColor3             = Color3.fromRGB(255, 255, 255)
+lockedTargetLabel.Font                   = Enum.Font.GothamBold
+lockedTargetLabel.TextSize               = 15
+lockedTargetLabel.Visible                = false
+lockedTargetLabel.ZIndex                 = 120
+lockedTargetLabel.Parent                 = screenGui
+
+local lockedLabelCorner = Instance.new("UICorner")
+lockedLabelCorner.CornerRadius = UDim.new(0, 8)
+lockedLabelCorner.Parent = lockedTargetLabel
+
+-- 主窗口拖动
+local dragging, dragInput, dragStart, startPos
+
+titleBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		dragging  = true
+		dragStart = input.Position
+		startPos  = mainFrame.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+
+titleBar.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input == dragInput and dragging then
+		local delta = input.Position - dragStart
+		mainFrame.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + delta.X,
+			startPos.Y.Scale, startPos.Y.Offset + delta.Y
+		)
+	end
+end)
+
+--================= 靶心圆圈 =================
+local clickPoint = Instance.new("Frame")
+clickPoint.Name                   = "ClickPoint"
+clickPoint.Size                   = UDim2.new(0, CLICK_POINT_SIZE, 0, CLICK_POINT_SIZE)
+clickPoint.Position               = UDim2.new(0, 140, 0, 140)
+clickPoint.BackgroundColor3       = Color3.fromRGB(255, 80, 80)
+clickPoint.BackgroundTransparency = 0.55
+clickPoint.BorderSizePixel        = 0
+clickPoint.Active                 = false
+clickPoint.ZIndex                 = 10
+clickPoint.Parent                 = screenGui
+
+local clickPointCorner = Instance.new("UICorner")
+clickPointCorner.CornerRadius = UDim.new(1, 0)
+clickPointCorner.Parent = clickPoint
+
+local clickPointStroke = Instance.new("UIStroke")
+clickPointStroke.Color        = Color3.fromRGB(255, 255, 255)
+clickPointStroke.Thickness    = 2
+clickPointStroke.Transparency = 0.1
+clickPointStroke.Parent       = clickPoint
+
+local centerDot = Instance.new("Frame")
+centerDot.Size             = UDim2.new(0, 6, 0, 6)
+centerDot.Position         = UDim2.new(0.5, -3, 0.5, -3)
+centerDot.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+centerDot.BorderSizePixel  = 0
+centerDot.ZIndex           = 11
+centerDot.Parent           = clickPoint
+
+local centerCorner = Instance.new("UICorner")
+centerCorner.CornerRadius = UDim.new(1, 0)
+centerCorner.Parent = centerDot
+
+local draggingCircle = false
+local circleDragStart, circleStartPos
+
+UserInputService.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		local mp = input.Position
+		local ap = clickPoint.AbsolutePosition
+		local as = clickPoint.AbsoluteSize
+		if mp.X >= ap.X and mp.X <= ap.X + as.X
+			and mp.Y >= ap.Y and mp.Y <= ap.Y + as.Y then
+			draggingCircle  = true
+			circleDragStart = mp
+			circleStartPos  = clickPoint.Position
+		end
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if draggingCircle and (input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch) then
+		local delta = input.Position - circleDragStart
+		clickPoint.Position = UDim2.new(
+			circleStartPos.X.Scale, circleStartPos.X.Offset + delta.X,
+			circleStartPos.Y.Scale, circleStartPos.Y.Offset + delta.Y
+		)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		draggingCircle = false
+	end
+end)
+
+--================= FOV 圆圈 =================
+local function createFovCircle()
+	if fovCircle then return end
+	local c = Instance.new("Frame")
+	c.Name                   = "FovCircle"
+	c.AnchorPoint            = Vector2.new(0.5, 0.5)
+	c.Position               = UDim2.new(0.5, 0, 0.5, 0)
+	c.Size                   = UDim2.new(0, AIMBOT_FOV * 2, 0, AIMBOT_FOV * 2)
+	c.BackgroundTransparency = 1
+	c.BorderSizePixel        = 0
+	c.Active                 = false
+	c.ZIndex                 = 5
+	c.Parent                 = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = c
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Name         = "Stroke"
+	stroke.Color        = Color3.fromRGB(0, 255, 128)
+	stroke.Thickness    = 3
+	stroke.Transparency = 0.35
+	stroke.Parent       = c
+
+	fovCircle = c
+end
+
+createFovCircle()
+
+local function updateFovCircleSize()
+	if not fovCircle then return end
+	fovCircle.Size = UDim2.new(0, AIMBOT_FOV * 2, 0, AIMBOT_FOV * 2)
+end
+
+local function updateFovCircleVisibility()
+	if not fovCircle then return end
+	fovCircle.Visible = aimbotEnabled
+end
+
+RunService:BindToRenderStep("darron_fov_center", Enum.RenderPriority.Camera.Value - 1, function()
+	if fovCircle and aimbotEnabled then
+		fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+	end
+end)
+
+--================= 连点器 =================
+local function getClickPosition()
+	local pos  = clickPoint.AbsolutePosition
+	local size = clickPoint.AbsoluteSize
+	return pos.X + size.X * 0.5 + CLICK_OFFSET_X,
+	       pos.Y + size.Y * 0.5 + CLICK_OFFSET_Y
+end
+
+local function startAutoClick()
+	if autoClickThread then return end
+	autoClickThread = task.spawn(function()
+		while autoClickEnabled do
+			local x, y = getClickPosition()
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true,  game, 0)
+			task.wait(0.01)
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+
+			local waitTime = 1 / CPS - 0.01
+			if waitTime < 0.01 then waitTime = 0.01 end
+			task.wait(waitTime)
+		end
+		autoClickThread = nil
+		if autoClickEnabled then startAutoClick() end
+	end)
+end
+
+--================= Noclip =================
+local function applyNoclip()
+	local char = LocalPlayer.Character
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if originalCollide[part] == nil then
+				originalCollide[part] = part.CanCollide
+			end
+			if part.CanCollide then
+				part.CanCollide = false
+			end
+		end
+	end
+end
+
+local function restoreNoclip()
+	local char = LocalPlayer.Character
+	if char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") and originalCollide[part] ~= nil then
+				part.CanCollide = originalCollide[part]
+			end
+		end
+	end
+	table.clear(originalCollide)
+end
+
+local function startNoclip()
+	if noclipThread then return end
+	noclipThread = task.spawn(function()
+		while noclipEnabled do
+			applyNoclip()
+			task.wait(NOCLIP_REFRESH)
+		end
+		restoreNoclip()
+		noclipThread = nil
+		if noclipEnabled then startNoclip() end
+	end)
+end
+
+--================= 高亮 =================
+local function applyHighlight(character)
+	if not character or highlights[character] then return end
+	local h = Instance.new("Highlight")
+	h.Name                = "darron_Highlight"
+	h.FillColor           = Color3.fromRGB(255, 255, 255)
+	h.FillTransparency    = HIGHLIGHT_FILL_TRANSPARENCY
+	h.OutlineColor        = Color3.fromHSV(0, 1, 1)
+	h.OutlineTransparency = HIGHLIGHT_OUTLINE_TRANSPARENCY
+	h.Parent              = character
+	highlights[character] = h
+end
+
+local function clearAllHighlights()
+	for char, h in pairs(highlights) do
+		if h and h.Parent then h:Destroy() end
+	end
+	table.clear(highlights)
+end
+
+local function refreshHighlights()
+	for char, h in pairs(highlights) do
+		if not h or not h.Parent then
+			highlights[char] = nil
+		end
+	end
+	if not highlightEnabled then
+		clearAllHighlights()
+		return
+	end
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer and player.Character then
+			applyHighlight(player.Character)
+		end
+	end
+end
+
+task.spawn(function()
+	local hue = 0
+	while true do
+		if highlightEnabled then
+			hue = (hue + RAINBOW_STEP) % 1
+			local color = Color3.fromHSV(hue, 1, 1)
+			for _, h in pairs(highlights) do
+				if h and h.Parent then
+					h.OutlineColor = color
+				end
+			end
+		end
+		task.wait(RAINBOW_WAIT)
+	end
+end)
+
+--================= 速度 =================
+local function applySpeed()
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then hum.WalkSpeed = currentSpeed end
+end
+
+local function restoreSpeed()
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then hum.WalkSpeed = SPEED_DEFAULT end
+end
+
+local function startSpeedLoop()
+	if speedThread then return end
+	speedThread = task.spawn(function()
+		while speedEnabled do
+			pcall(applySpeed)
+			task.wait(SPEED_REFRESH)
+		end
+		restoreSpeed()
+		speedThread = nil
+		if speedEnabled then startSpeedLoop() end
+	end)
+end
+
+--================= JumpPower =================
+local function applyJumpPower()
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.UseJumpPower = true
+		hum.JumpPower = currentJumpPower
+	end
+end
+
+local function restoreJumpPower()
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.UseJumpPower = true
+		hum.JumpPower = JUMP_DEFAULT
+	end
+end
+
+local function startJumpLoop()
+	if jumpThread then return end
+	jumpThread = task.spawn(function()
+		while jumpEnabled do
+			pcall(applyJumpPower)
+			task.wait(JUMP_REFRESH)
+		end
+		restoreJumpPower()
+		jumpThread = nil
+		if jumpEnabled then startJumpLoop() end
+	end)
+end
+
+--================= 自瞄 =================
+local raycastParams = RaycastParams.new()
+raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function buildRaycastFilter()
+	local list = {}
+	if LocalPlayer.Character then table.insert(list, LocalPlayer.Character) end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and p.Character then
+			table.insert(list, p.Character)
+		end
+	end
+	return list
+end
+
+local function isTargetVisible(targetRoot)
+	if not AIMBOT_REQUIRE_VISIBLE then return true end
+	local camera = workspace.CurrentCamera
+	if not camera then return false end
+	raycastParams.FilterDescendantsInstances = buildRaycastFilter()
+	local origin = camera.CFrame.Position
+	local dir = targetRoot.Position - origin
+	local result = workspace:Raycast(origin, dir, raycastParams)
+	return result == nil
+end
+
+local function getTargetPart(char)
+	return char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+		or char:FindFirstChild("HumanoidRootPart")
+		or char.PrimaryPart
+end
+
+local function isValidAimTarget(root)
+	if not root or not root.Parent then return false end
+	local char = root.Parent
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then return false end
+	if not isTargetVisible(root) then return false end
+	return true
+end
+
+local function findAimTarget()
+	if not AIMBOT_LOCK_MODE then
+		aimbotLockedTarget = nil
+	end
+
+	if aimbotLockedTarget then
+		if isValidAimTarget(aimbotLockedTarget) then
+			return aimbotLockedTarget
+		else
+			aimbotLockedTarget = nil
+		end
+	end
+
+	local camera = workspace.CurrentCamera
+	if not camera then return nil end
+	local centerX = camera.ViewportSize.X * 0.5
+	local centerY = camera.ViewportSize.Y * 0.5
+
+	local best, bestDist = nil, AIMBOT_FOV
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player == LocalPlayer then continue end
+		local char = player.Character
+		if not char then continue end
+
+		local root = getTargetPart(char)
+		if not root then continue end
+
+		local humanoid = char:FindFirstChildOfClass("Humanoid")
+		if humanoid and humanoid.Health <= 0 then continue end
+
+		if not isTargetVisible(root) then continue end
+
+		local screenPos = camera:WorldToViewportPoint(root.Position)
+		if screenPos.Z <= 0 then continue end
+
+		local dx = screenPos.X - centerX
+		local dy = screenPos.Y - centerY
+		local dist =
